@@ -316,7 +316,7 @@ def get_patent_data(request: PatentRequest):
 # 6. 기본 페이지
 # ========================================
 
-@app.get("/", response_class=PlainTextResponse)
-def root():
+@app.get("/{skey}", response_class=PlainTextResponse)
+def get_patent_by_url(skey: str):
 
-    return "POST /patent 로 SKEY를 전달하세요."
+    return get_patent_data(PatentRequest(skey=skey))
