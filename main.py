@@ -9,25 +9,41 @@ import os
 
 app = FastAPI()
 
-# 저장 폴더
+# ========================================
+# 1. 저장 폴더 설정
+# ========================================
+
 TMP_DIR = "tmp"
 os.makedirs(TMP_DIR, exist_ok=True)
 
 app.mount("/tmp", StaticFiles(directory=TMP_DIR), name="tmp")
 
 
-# WIPS URL
+# ========================================
+# 2. WIPS URL 설정
+# ========================================
+
+# 세션 생성용 GET URL
 SESSION_URL = "https://sd.wips.co.kr/wipslink/api/dusdshtm.wips"
+
+# 특허 데이터 조회용 POST URL
 DATA_URL = "https://sd.wips.co.kr/wipslink/doc/docContJson.wips"
 
 
-# 요청 모델
+# ========================================
+# 3. POST 요청 데이터 모델
+# ========================================
+
 class PatentRequest(BaseModel):
     skey: str
 
 
-# 텍스트 정제
+# ========================================
+# 4. 텍스트 정제 함수
+# ========================================
+
 def clean_text(raw_html):
+
     if not raw_html:
         return ""
 
@@ -38,12 +54,16 @@ def clean_text(raw_html):
     return clean
 
 
-# 특허 데이터 수집
+# ========================================
+# 5. 특허 데이터 조회 API
+# ========================================
+
 @app.post("/patent", response_class=PlainTextResponse)
 def get_patent_data(request: PatentRequest):
 
     skey = request.skey.strip()
 
+    # SKEY 검증
     if not re.fullmatch(r'[A-Za-z0-9_-]+', skey):
         raise HTTPException(
             status_code=400,
@@ -53,76 +73,89 @@ def get_patent_data(request: PatentRequest):
     # 저장 파일 경로
     file_path = os.path.join(TMP_DIR, f"{skey}.html")
 
-    # 1. 기존 파일 확인
+    # ------------------------------------
+    # STEP 1. 기존 파일 확인
+    # ------------------------------------
+
     if os.path.exists(file_path):
+
         with open(file_path, "r", encoding="utf-8") as f:
             return f.read()
 
-    # 2. 세션 생성
+    # ------------------------------------
+    # STEP 2. WIPS 세션 생성
+    # ------------------------------------
+
     session = requests.Session()
 
     headers = {
         "User-Agent": "Mozilla/5.0",
         "Accept": "application/json, text/javascript, */*",
-        "Referer": "https://sd.wips.co.kr/",
+        "Referer": "https://sd.wips.co.kr/"
     }
 
     session.headers.update(headers)
 
     try:
-        # --------------------------------
-        # STEP 1. GET 요청으로 세션 쿠키 획득
-        # --------------------------------
 
+        # GET 요청으로 JSESSIONID 획득
         session_response = session.get(
             SESSION_URL,
-            params={"skey": skey},
+            params={
+                "skey": skey
+            },
             timeout=20
         )
 
         session_response.raise_for_status()
 
         # JSESSIONID 확인
-        cookies = session.cookies.get_dict()
-
-        jsessionid = cookies.get("JSESSIONID")
+        jsessionid = session.cookies.get("JSESSIONID")
 
         if not jsessionid:
+
             raise HTTPException(
                 status_code=502,
-                detail="WIPS 세션 쿠키(JSESSIONID)를 받지 못했습니다."
+                detail="WIPS JSESSIONID 쿠키를 받지 못했습니다."
             )
 
-        print("세션 생성 완료")
-        print("JSESSIONID:", jsessionid)
+        print("================================")
+        print("WIPS 세션 생성 완료")
+        print("JSESSIONID 획득 완료")
+        print("================================")
 
-        # --------------------------------
-        # STEP 2. POST 요청으로 데이터 수집
-        # --------------------------------
+        # ------------------------------------
+        # STEP 3. POST 방식으로 데이터 조회
+        # skey, tabGb는 Query String으로 전달
+        # ------------------------------------
 
         tabs = ["DS", "AB", "CL"]
+
         raw = {}
 
         for tab in tabs:
 
-            post_data = {
+            post_params = {
                 "skey": skey,
                 "tabGb": tab
             }
 
             resp = session.post(
                 DATA_URL,
-                data=post_data,
+                params=post_params,
                 timeout=20
             )
 
             resp.raise_for_status()
 
+            # JSON 데이터 저장
             raw[tab] = resp.json()
 
-        # --------------------------------
-        # STEP 3. 데이터 추출
-        # --------------------------------
+            print(f"WIPS 데이터 수집 완료: {tab}")
+
+        # ------------------------------------
+        # STEP 4. 데이터 분리
+        # ------------------------------------
 
         ab = raw.get("AB", {})
         ds = raw.get("DS", {})
@@ -130,12 +163,16 @@ def get_patent_data(request: PatentRequest):
 
         summary = ab.get("docPageSummaryRsltVO", {})
 
-        # 제목
+        # ------------------------------------
+        # STEP 5. 제목 추출
+        # ------------------------------------
+
         title = "제목 없음"
 
         inv_ti_list = summary.get("invTiList", [])
 
         if inv_ti_list:
+
             title = clean_text(
                 inv_ti_list[0].get("invTi")
             )
@@ -146,33 +183,44 @@ def get_patent_data(request: PatentRequest):
         # 출원번호
         app_num = summary.get("applNum") or "정보 없음"
 
-        # 요약
+        # ------------------------------------
+        # STEP 6. 요약 추출
+        # ------------------------------------
+
         abstract = "요약 정보가 없습니다."
 
         ab_list = summary.get("abList", [])
 
         if len(ab_list) > 1:
+
             abstract = clean_text(
                 ab_list[1].get("ab")
             )
 
-        # --------------------------------
-        # STEP 4. 보고서 생성
-        # --------------------------------
+        # ------------------------------------
+        # STEP 7. 보고서 생성
+        # ------------------------------------
 
         lines = [
+
             "========================================",
             f" 특허 정보 보고서 (SKEY: {skey})",
             "========================================",
+
             f"제목    : {title}",
             f"공개번호: {pub_num}",
             f"출원번호: {app_num}",
+
             "\n[요약]",
             abstract,
+
             "\n[청구항]"
         ]
 
-        # 청구항
+        # ------------------------------------
+        # STEP 8. 청구항 추출
+        # ------------------------------------
+
         claims = [
             c.get("cl")
             for c in cl.get("clList", [])
@@ -180,14 +228,21 @@ def get_patent_data(request: PatentRequest):
         ]
 
         if claims:
+
             for i, claim in enumerate(claims, 1):
+
                 lines.append(
                     f"제 {i}항: {clean_text(claim)}"
                 )
+
         else:
+
             lines.append("청구항 정보가 없습니다.")
 
-        # 상세설명
+        # ------------------------------------
+        # STEP 9. 상세설명 추출
+        # ------------------------------------
+
         lines.append("\n[상세설명]")
 
         description = [
@@ -197,21 +252,34 @@ def get_patent_data(request: PatentRequest):
         ]
 
         if description:
+
             for d in description:
-                lines.append(clean_text(d))
+
+                lines.append(
+                    clean_text(d)
+                )
+
         else:
+
             lines.append("상세설명 정보가 없습니다.")
 
         lines.append("\n--- 리포트 끝 ---")
 
+        # 최종 보고서
         result_text = "\n".join(lines)
 
-        # --------------------------------
-        # STEP 5. 파일 저장
-        # --------------------------------
+        # ------------------------------------
+        # STEP 10. 파일 저장
+        # ------------------------------------
 
         with open(file_path, "w", encoding="utf-8") as f:
+
             f.write(result_text)
+
+        print("================================")
+        print("특허 보고서 생성 완료")
+        print(f"파일: {file_path}")
+        print("================================")
 
         return result_text
 
@@ -219,27 +287,36 @@ def get_patent_data(request: PatentRequest):
         raise
 
     except requests.RequestException as e:
+
         raise HTTPException(
             status_code=502,
             detail=f"WIPS 통신 오류: {str(e)}"
         )
 
     except ValueError as e:
+
         raise HTTPException(
             status_code=502,
             detail=f"WIPS JSON 파싱 오류: {str(e)}"
         )
 
     except Exception as e:
+
         raise HTTPException(
             status_code=500,
             detail=f"데이터 처리 오류: {str(e)}"
         )
 
     finally:
+
         session.close()
 
 
+# ========================================
+# 6. 기본 페이지
+# ========================================
+
 @app.get("/", response_class=PlainTextResponse)
 def root():
+
     return "POST /patent 로 SKEY를 전달하세요."
